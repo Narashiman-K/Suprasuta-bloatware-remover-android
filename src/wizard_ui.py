@@ -15,6 +15,7 @@ from src import (
     bootstrap,
     debloater,
     pipeline,
+    scanner,
     screen_mirror,
 )
 from src.adb_client import ADBClient, DeviceInfo
@@ -255,6 +256,17 @@ def launch_wizard(workspace_root: Optional[Path] = None) -> int:
             self.candidates: List[debloater.SafeCandidate] = []
             self.pkg_vars: Dict[str, tk.BooleanVar] = {}
             self.scan_generation = 0
+
+            self.scanned_apps: List[scanner.ScannedApp] = []
+            self.suspicious_vars: Dict[str, tk.BooleanVar] = {}
+            self.suspicious_scan_gen = 0
+            self.suspicious_filter_var = tk.StringVar(value="")
+            self.suspicious_filter_var.trace_add(
+                "write", lambda *_a: self._render_suspicious_list()
+            )
+            self.suspicious_status_var = tk.StringVar(
+                value="Click 'Scan User & Hidden Apps' to inspect sideloaded/background apps."
+            )
 
             # Embedded mirror state
             self.mirror_pane_visible = False
@@ -727,26 +739,28 @@ def launch_wizard(workspace_root: Optional[Path] = None) -> int:
                 self._show_step(2)
             self._schedule_device_poll(2000)
 
-        def _bind_mousewheel(self, widget: tk.Widget) -> None:
+        def _bind_mousewheel(self, widget: tk.Widget, target_canvas: Optional[tk.Canvas] = None) -> None:
+            canvas_ref = target_canvas or self.canvas
+
             def _on_mousewheel(event: object) -> None:
                 delta = getattr(event, "delta", 0)
                 num = getattr(event, "num", 0)
                 if delta:
-                    self.canvas.yview_scroll(int(-1 * (delta / 120)), "units")
+                    canvas_ref.yview_scroll(int(-1 * (delta / 120)), "units")
                 elif num == 4:
-                    self.canvas.yview_scroll(-3, "units")
+                    canvas_ref.yview_scroll(-3, "units")
                 elif num == 5:
-                    self.canvas.yview_scroll(3, "units")
+                    canvas_ref.yview_scroll(3, "units")
 
             def _bind(_e: object) -> None:
-                self.canvas.bind_all("<MouseWheel>", _on_mousewheel)
-                self.canvas.bind_all("<Button-4>", _on_mousewheel)
-                self.canvas.bind_all("<Button-5>", _on_mousewheel)
+                canvas_ref.bind_all("<MouseWheel>", _on_mousewheel)
+                canvas_ref.bind_all("<Button-4>", _on_mousewheel)
+                canvas_ref.bind_all("<Button-5>", _on_mousewheel)
 
             def _unbind(_e: object) -> None:
-                self.canvas.unbind_all("<MouseWheel>")
-                self.canvas.unbind_all("<Button-4>")
-                self.canvas.unbind_all("<Button-5>")
+                canvas_ref.unbind_all("<MouseWheel>")
+                canvas_ref.unbind_all("<Button-4>")
+                canvas_ref.unbind_all("<Button-5>")
 
             widget.bind("<Enter>", _bind)
             widget.bind("<Leave>", _unbind)
@@ -795,12 +809,22 @@ def launch_wizard(workspace_root: Optional[Path] = None) -> int:
                     if 0 <= idx < len(ready):
                         self.selected_device = ready[idx]
                         self._scan_device_candidates()
+                        self._scan_suspicious_apps()
                         self._auto_start_mirror_for_device()
 
                 combo.bind("<<ComboboxSelected>>", _on_select)
 
+            notebook = ttk.Notebook(self.content_frame)
+            notebook.pack(fill="both", expand=True, pady=(0, 8))
+
+            tab_bloat = ttk.Frame(notebook, padding=8)
+            tab_malware = ttk.Frame(notebook, padding=8)
+            notebook.add(tab_bloat, text="Safe Bloatware Removal")
+            notebook.add(tab_malware, text="Sideloaded & Suspicious Apps")
+
+            # --- Tab 1: Safe Bloatware Removal ---
             mode_frame = ttk.LabelFrame(
-                self.content_frame,
+                tab_bloat,
                 text="Safety Mode (Strictly Safe-List Only)",
                 padding=8,
             )
@@ -822,17 +846,17 @@ def launch_wizard(workspace_root: Optional[Path] = None) -> int:
             ).pack(anchor="w", pady=(2, 0))
 
             ttk.Label(
-                self.content_frame,
+                tab_bloat,
                 text=(
                     "Check apps to REMOVE, or uncheck any app you want to KEEP. "
                     "Essential system, screen, audio, Wi-Fi, Bluetooth, keyboard, and launcher apps "
                     "are locked and never shown."
                 ),
-                wraplength=680,
+                wraplength=660,
                 font=("Segoe UI", 8),
             ).pack(anchor="w", pady=(0, 6))
 
-            ctrl_row = ttk.Frame(self.content_frame)
+            ctrl_row = ttk.Frame(tab_bloat)
             ctrl_row.pack(fill="x", pady=(0, 6))
             ttk.Button(ctrl_row, text="Select All", command=self._select_all_safe).pack(
                 side="left", padx=(0, 6)
@@ -844,7 +868,7 @@ def launch_wizard(workspace_root: Optional[Path] = None) -> int:
                 ctrl_row, text="Defaults", command=self._reset_safe_defaults
             ).pack(side="left", padx=(0, 10))
             ttk.Label(ctrl_row, text="Filter:").pack(side="left", padx=(0, 4))
-            ttk.Entry(ctrl_row, textvariable=self.filter_var, width=18).pack(
+            ttk.Entry(ctrl_row, textvariable=self.filter_var, width=16).pack(
                 side="left", padx=(0, 10)
             )
             ttk.Label(
@@ -853,10 +877,10 @@ def launch_wizard(workspace_root: Optional[Path] = None) -> int:
                 font=("Segoe UI", 9, "bold"),
             ).pack(side="left")
 
-            list_container = ttk.Frame(self.content_frame, relief="sunken", borderwidth=1)
-            list_container.pack(fill="both", expand=True, pady=(0, 10))
+            list_container = ttk.Frame(tab_bloat, relief="sunken", borderwidth=1)
+            list_container.pack(fill="both", expand=True, pady=(0, 8))
 
-            self.canvas = tk.Canvas(list_container, highlightthickness=0, height=180)
+            self.canvas = tk.Canvas(list_container, highlightthickness=0, height=160)
             scrollbar = ttk.Scrollbar(
                 list_container, orient="vertical", command=self.canvas.yview
             )
@@ -875,25 +899,25 @@ def launch_wizard(workspace_root: Optional[Path] = None) -> int:
             self.canvas.configure(yscrollcommand=scrollbar.set)
             self.canvas.pack(side="left", fill="both", expand=True)
             scrollbar.pack(side="right", fill="y")
-            self._bind_mousewheel(self.canvas)
-            self._bind_mousewheel(self.checklist_inner)
+            self._bind_mousewheel(self.canvas, self.canvas)
+            self._bind_mousewheel(self.checklist_inner, self.canvas)
 
             ttk.Label(
-                self.content_frame,
+                tab_bloat,
                 text="App to Install (.apk, optional):",
                 font=("Segoe UI", 9, "bold"),
             ).pack(anchor="w", pady=(0, 3))
 
-            apk_row = ttk.Frame(self.content_frame)
-            apk_row.pack(fill="x", pady=(0, 10))
-            ttk.Entry(apk_row, textvariable=self.apk_var, width=56).pack(
+            apk_row = ttk.Frame(tab_bloat)
+            apk_row.pack(fill="x", pady=(0, 8))
+            ttk.Entry(apk_row, textvariable=self.apk_var, width=54).pack(
                 side="left", fill="x", expand=True
             )
             ttk.Button(apk_row, text="Browse...", command=self._browse_apk).pack(
                 side="left", padx=(8, 0)
             )
 
-            btn_row = ttk.Frame(self.content_frame)
+            btn_row = ttk.Frame(tab_bloat)
             btn_row.pack(anchor="w")
             ttk.Button(
                 btn_row,
@@ -910,6 +934,97 @@ def launch_wizard(workspace_root: Optional[Path] = None) -> int:
                 btn_row,
                 text="Refresh Device",
                 command=self._refresh_from_step4,
+            ).pack(side="left")
+
+            # --- Tab 2: Sideloaded & Suspicious Apps Scanner ---
+            ttk.Label(
+                tab_malware,
+                text=(
+                    "Detects user-installed & sideloaded APKs, hidden apps (no launcher icon), "
+                    "active background services, Accessibility abuse, and Device Admin locks. "
+                    "System-protected OS apps are never touched."
+                ),
+                wraplength=660,
+                font=("Segoe UI", 8),
+            ).pack(anchor="w", pady=(0, 6))
+
+            sus_top = ttk.Frame(tab_malware)
+            sus_top.pack(fill="x", pady=(0, 6))
+            ttk.Button(
+                sus_top,
+                text="Scan User & Hidden Apps",
+                style="Accent.TButton",
+                command=self._scan_suspicious_apps,
+            ).pack(side="left", padx=(0, 6))
+            ttk.Button(
+                sus_top,
+                text="Select High/Medium Risk",
+                command=self._select_risky_apps,
+            ).pack(side="left", padx=(0, 6))
+            ttk.Button(
+                sus_top,
+                text="Select All",
+                command=self._select_all_suspicious,
+            ).pack(side="left", padx=(0, 6))
+            ttk.Button(
+                sus_top,
+                text="Keep All",
+                command=self._deselect_all_suspicious,
+            ).pack(side="left", padx=(0, 8))
+
+            sus_filter_row = ttk.Frame(tab_malware)
+            sus_filter_row.pack(fill="x", pady=(0, 6))
+            ttk.Label(sus_filter_row, text="Filter:").pack(side="left", padx=(0, 4))
+            ttk.Entry(
+                sus_filter_row, textvariable=self.suspicious_filter_var, width=22
+            ).pack(side="left", padx=(0, 10))
+            ttk.Label(
+                sus_filter_row,
+                textvariable=self.suspicious_status_var,
+                font=("Segoe UI", 8, "bold"),
+            ).pack(side="left")
+
+            sus_container = ttk.Frame(tab_malware, relief="sunken", borderwidth=1)
+            sus_container.pack(fill="both", expand=True, pady=(0, 8))
+
+            self.sus_canvas = tk.Canvas(sus_container, highlightthickness=0, height=200)
+            sus_scroll = ttk.Scrollbar(
+                sus_container, orient="vertical", command=self.sus_canvas.yview
+            )
+            self.sus_inner = ttk.Frame(self.sus_canvas)
+            self.sus_inner.bind(
+                "<Configure>",
+                lambda _e: self.sus_canvas.configure(
+                    scrollregion=self.sus_canvas.bbox("all")
+                ),
+            )
+            self.sus_canvas_win = self.sus_canvas.create_window(
+                (0, 0), window=self.sus_inner, anchor="nw"
+            )
+            self.sus_canvas.bind(
+                "<Configure>",
+                lambda e: self.sus_canvas.itemconfigure(
+                    self.sus_canvas_win, width=e.width
+                ),
+            )
+            self.sus_canvas.configure(yscrollcommand=sus_scroll.set)
+            self.sus_canvas.pack(side="left", fill="both", expand=True)
+            sus_scroll.pack(side="right", fill="y")
+            self._bind_mousewheel(self.sus_canvas, self.sus_canvas)
+            self._bind_mousewheel(self.sus_inner, self.sus_canvas)
+
+            sus_actions = ttk.Frame(tab_malware)
+            sus_actions.pack(anchor="w")
+            ttk.Button(
+                sus_actions,
+                text="Preview Removal (Dry Run)",
+                command=lambda: self._remove_selected_suspicious(dry_run=True),
+            ).pack(side="left", padx=(0, 10))
+            ttk.Button(
+                sus_actions,
+                text="Force-Stop & Remove Selected Apps",
+                style="Accent.TButton",
+                command=lambda: self._remove_selected_suspicious(dry_run=False),
             ).pack(side="left")
 
             self._scan_device_candidates()
@@ -1158,6 +1273,180 @@ def launch_wizard(workspace_root: Optional[Path] = None) -> int:
                         )
 
             threading.Thread(target=worker, daemon=True).start()
+
+        def _scan_suspicious_apps(self) -> None:
+            if not self.selected_device or not self.adb:
+                return
+            self.suspicious_scan_gen += 1
+            gen = self.suspicious_scan_gen
+            serial = self.selected_device.serial
+            self.suspicious_status_var.set("Scanning user, sideloaded & hidden apps...")
+            if hasattr(self, "sus_inner"):
+                for child in self.sus_inner.winfo_children():
+                    child.destroy()
+
+            def worker() -> None:
+                try:
+                    found = scanner.scan_user_and_suspicious_apps(
+                        adb=self.adb,
+                        serial=serial,
+                        workspace_root=root_dir,
+                    )
+                    self._ui_call(
+                        lambda f=found: self._populate_suspicious_list(gen, f)
+                    )
+                except Exception as exc:
+                    self._ui_call(
+                        lambda e=exc: self.suspicious_status_var.set(f"Scan error: {e}")
+                    )
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def _populate_suspicious_list(
+            self, gen: int, apps: List[scanner.ScannedApp]
+        ) -> None:
+            if gen != self.suspicious_scan_gen or self.current_step != 4 or self._closing:
+                return
+            self.scanned_apps = apps
+            self.suspicious_vars = {}
+            for app in apps:
+                var = tk.BooleanVar(value=False)
+                var.trace_add("write", lambda *_a: self._update_suspicious_count())
+                self.suspicious_vars[app.package] = var
+            self._render_suspicious_list()
+
+        def _render_suspicious_list(self) -> None:
+            if self.current_step != 4 or self._closing or not hasattr(self, "sus_inner"):
+                return
+            for child in self.sus_inner.winfo_children():
+                child.destroy()
+
+            if not self.scanned_apps:
+                ttk.Label(
+                    self.sus_inner,
+                    text="Click 'Scan User & Hidden Apps' to inspect installed third-party APKs.",
+                    padding=10,
+                ).pack(anchor="w")
+                return
+
+            query = self.suspicious_filter_var.get().strip().lower()
+            shown = 0
+            for app in self.scanned_apps:
+                summary_text = f"[{app.risk_level}] {app.package} — {'; '.join(app.reasons)}"
+                if query and query not in summary_text.lower():
+                    continue
+                var = self.suspicious_vars.get(app.package)
+                if var is None:
+                    continue
+                ttk.Checkbutton(
+                    self.sus_inner,
+                    text=summary_text,
+                    variable=var,
+                ).pack(anchor="w", padx=8, pady=2)
+                shown += 1
+
+            if shown == 0:
+                ttk.Label(
+                    self.sus_inner,
+                    text=f"No scanned apps match '{self.suspicious_filter_var.get().strip()}'.",
+                    padding=10,
+                ).pack(anchor="w")
+            self._update_suspicious_count()
+
+        def _update_suspicious_count(self) -> None:
+            total = len(self.scanned_apps)
+            selected = sum(1 for v in self.suspicious_vars.values() if v.get())
+            high_cnt = sum(1 for a in self.scanned_apps if a.risk_level == "HIGH")
+            med_cnt = sum(1 for a in self.scanned_apps if a.risk_level == "MEDIUM")
+            self.suspicious_status_var.set(
+                f"{selected}/{total} selected (High: {high_cnt}, Med: {med_cnt})"
+            )
+
+        def _select_risky_apps(self) -> None:
+            for app in self.scanned_apps:
+                if app.package in self.suspicious_vars:
+                    self.suspicious_vars[app.package].set(
+                        app.risk_level in ("HIGH", "MEDIUM")
+                    )
+
+        def _select_all_suspicious(self) -> None:
+            for var in self.suspicious_vars.values():
+                var.set(True)
+
+        def _deselect_all_suspicious(self) -> None:
+            for var in self.suspicious_vars.values():
+                var.set(False)
+
+        def _remove_selected_suspicious(self, dry_run: bool) -> None:
+            if not self.selected_device or not self.adb:
+                return
+            chosen = [pkg for pkg, var in self.suspicious_vars.items() if var.get()]
+            if not chosen:
+                messagebox.showinfo(
+                    "Nothing Selected",
+                    "Please check one or more apps in the scanned list first.",
+                )
+                return
+
+            if not dry_run:
+                confirmed = messagebox.askyesno(
+                    "Confirm App Removal",
+                    f"Force-stop and uninstall {len(chosen)} selected user/sideloaded app(s)?\n\n"
+                    "Unlike system bloatware, uninstalling a sideloaded APK completely deletes it "
+                    "from the device.",
+                )
+                if not confirmed:
+                    return
+
+            serial = self.selected_device.serial
+            self.suspicious_status_var.set(
+                "Previewing removal..." if dry_run else "Stopping & removing selected apps..."
+            )
+
+            def worker() -> None:
+                try:
+                    res = scanner.remove_suspicious_apps(
+                        adb=self.adb,
+                        serial=serial,
+                        packages=chosen,
+                        dry_run=dry_run,
+                        logs_dir=bootstrap.get_logs_dir(root_dir),
+                        workspace_root=root_dir,
+                    )
+                    self._ui_call(lambda r=res: self._on_suspicious_removed(r))
+                except Exception as exc:
+                    self._ui_call(
+                        lambda e=exc: messagebox.showerror("Removal Error", str(e))
+                    )
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def _on_suspicious_removed(self, res: scanner.MalwareRemovalResult) -> None:
+            if res.dry_run:
+                messagebox.showinfo(
+                    "Dry Run Preview",
+                    f"Would force-stop & uninstall {len(res.removed)} app(s):\n\n"
+                    + "\n".join(res.removed[:20]),
+                )
+                self._update_suspicious_count()
+                return
+
+            msg_parts = [f"Removed {len(res.removed)} app(s)."]
+            if res.needs_manual_admin_disable:
+                msg_parts.append(
+                    "Blocked by Device Admin (deactivate in Settings -> Security -> Device admin apps via the live mirror, then retry):\n"
+                    + "\n".join(res.needs_manual_admin_disable)
+                )
+            elif res.failed:
+                msg_parts.append(
+                    f"Failed ({len(res.failed)}): "
+                    + ", ".join(item["package"] for item in res.failed)
+                )
+            if res.log_path:
+                msg_parts.append(f"Log saved: {res.log_path}")
+
+            messagebox.showinfo("Removal Complete", "\n\n".join(msg_parts))
+            self._scan_suspicious_apps()
 
         def _scan_device_candidates(self) -> None:
             if not self.selected_device or not self.adb:

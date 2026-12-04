@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
-from src import APP_NAME, APP_VERSION, debloater, installer, pipeline, screen_mirror, wizard_ui
+from src import APP_NAME, APP_VERSION, debloater, installer, pipeline, scanner, screen_mirror, wizard_ui
 from src.adb_client import ADBClient
 
 
@@ -24,6 +24,22 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command")
 
     subparsers.add_parser("devices", help="List connected Android devices.")
+
+    scan = subparsers.add_parser(
+        "scan",
+        help="Scan user-installed, sideloaded, hidden, and background suspicious apps.",
+    )
+    scan.add_argument("--serial", type=str, default=None, help="Target device serial.")
+    scan.add_argument(
+        "--remove-high-risk",
+        action="store_true",
+        help="Force-stop and uninstall detected HIGH-risk suspicious apps.",
+    )
+    scan.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview suspicious removals without uninstalling.",
+    )
 
     mirror = subparsers.add_parser(
         "mirror",
@@ -145,6 +161,50 @@ def _cmd_provision(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_scan(args: argparse.Namespace) -> int:
+    adb = ADBClient()
+    devices = [d for d in adb.list_devices() if d.status == "device"]
+    if not devices:
+        print("No authorized Android devices detected.")
+        return 1
+    target = (
+        next((d for d in devices if d.serial == args.serial), None)
+        if args.serial
+        else devices[0]
+    )
+    if target is None:
+        print(f"Device '{args.serial}' not found or unauthorized.")
+        return 1
+
+    apps = scanner.scan_user_and_suspicious_apps(adb=adb, serial=target.serial)
+    if not apps:
+        print(f"No user-installed/sideloaded apps found on {target.display_name}.")
+        return 0
+
+    for app in apps:
+        print(f"[{app.risk_level:6s}] {app.package}  ({'; '.join(app.reasons)})")
+
+    if args.remove_high_risk:
+        high_pkgs = [a.package for a in apps if a.risk_level == "HIGH"]
+        if not high_pkgs:
+            print("No HIGH-risk apps to remove.")
+            return 0
+        res = scanner.remove_suspicious_apps(
+            adb=adb,
+            serial=target.serial,
+            packages=high_pkgs,
+            dry_run=args.dry_run,
+        )
+        verb = "Would remove" if args.dry_run else "Removed"
+        print(f"{verb} {len(res.removed)} HIGH-risk app(s).")
+        if res.needs_manual_admin_disable:
+            print(
+                "Blocked by Device Admin (disable in Settings -> Device admin apps): "
+                + ", ".join(res.needs_manual_admin_disable)
+            )
+    return 0
+
+
 def _cmd_mirror(args: argparse.Namespace) -> int:
     session = screen_mirror.ScreenMirrorSession()
     if args.otg:
@@ -195,6 +255,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.command == "devices":
         return _cmd_devices()
+    if args.command == "scan":
+        return _cmd_scan(args)
     if args.command == "mirror":
         return _cmd_mirror(args)
     if args.command == "provision":

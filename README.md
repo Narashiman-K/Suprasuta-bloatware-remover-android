@@ -6,9 +6,10 @@
 A friendly, zero-install desktop app for **Windows** and **Linux** that lets you:
 1. **Mirror & control your Android phone or tablet directly from your laptop** (including broken/unresponsive screens).
 2. **Safely remove unwanted pre-installed bloatware** (Android 5 through Android 15+) without rooting or risking your phone.
-3. **Choose what to remove and what to keep** using **Basic (Default)** or **Advanced** safe modes.
-4. **Install your own `.apk` app** and grant permissions automatically.
-5. **Undo / Restore removed apps** at any time in one click.
+3. **Scan & remove sideloaded, hidden, or suspicious background apps** (including apps with no home-screen icon, unknown APK installers, active background services, Accessibility abuse, and Device Admin locks).
+4. **Choose what to remove and what to keep** using **Basic (Default)** or **Advanced** safe modes.
+5. **Install your own `.apk` app** and grant permissions automatically.
+6. **Undo / Restore removed system bloatware** at any time in one click.
 
 > **Zero setup hassle:** You do **not** need to install ADB, `scrcpy`, or Android Studio. Everything runs portably inside this project folder.
 
@@ -117,6 +118,10 @@ python main.py --version
 
 # List connected Android devices
 python main.py devices
+
+# Scan user-installed, sideloaded, hidden, and background suspicious apps
+python main.py scan
+python main.py scan --remove-high-risk --dry-run
 
 # Launch portable 60 FPS screen mirror
 python main.py mirror

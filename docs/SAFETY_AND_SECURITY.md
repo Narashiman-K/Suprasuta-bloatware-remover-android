@@ -27,4 +27,5 @@
 - **SHA-256 Verification:** Downloaded `scrcpy` archives are verified against the official release `SHA256SUMS.txt` before extraction.
 - **Zip-Slip & Tar-Slip Protection:** `safe_extract_zip` and `safe_extract_tar` reject `..`, absolute paths, symlinks, hardlinks, and device nodes.
 - **Shell Injection Prevention:** Remote text typing (`send_text`) strips control characters and wraps input with `shlex.quote(...)`. ADB serials, package IDs, and permission names are strictly validated before execution.
+- **Sideloaded & Hidden Malware Detection (`scanner.py`):** Scans third-party apps (`pm list packages -3 -i`), active background processes/services, launcher-less hidden apps, active Accessibility Services, and Device Admins while keeping `protected` OS packages untouched.
 - **Workspace Isolation:** `ANDROID_USER_HOME`, `TEMP`, `TMP`, `ADB`, portable binaries, and logs stay strictly inside this project directory.

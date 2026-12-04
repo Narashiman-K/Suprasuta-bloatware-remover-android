@@ -22,6 +22,7 @@ from src import (
     debloater,
     installer,
     pipeline,
+    scanner,
     screen_mirror,
 )
 from src.adb_client import ADBClient, CommandResult, DeviceInfo
@@ -728,6 +729,109 @@ class TestCoreProvisioner(unittest.TestCase):
         logo = WORKSPACE_ROOT / "assets" / "logo_64.png"
         self.assertTrue(logo.is_file())
         self.assertTrue(logo.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_scanner_detects_hidden_sideloaded_background_and_admin_apps(self) -> None:
+        mock_adb = MagicMock(spec=ADBClient)
+
+        def shell_side_effect(args, serial, timeout=60):
+            if args == ["pm", "list", "packages", "-3", "-i"]:
+                return CommandResult(
+                    0,
+                    "\n".join(
+                        [
+                            "package:com.evil.spyware  installer=null",
+                            "package:com.clean.notes  installer=com.android.vending",
+                            "package:com.android.systemui  installer=null",
+                        ]
+                    ),
+                    "",
+                )
+            if args == ["ps", "-A"]:
+                return CommandResult(1, "", "bad pid '-A'")
+            if args == ["ps"]:
+                return CommandResult(0, "u0_a123 456 1 0 0 S com.evil.spyware:bg", "")
+            if args == ["dumpsys", "activity", "services"]:
+                return CommandResult(0, "ServiceRecord{abc u0 com.evil.spyware/.BgSvc}", "")
+            if args == ["settings", "get", "secure", "enabled_accessibility_services"]:
+                return CommandResult(0, "com.evil.spyware/.AccSvc", "")
+            if args == ["dumpsys", "device_policy"]:
+                return CommandResult(
+                    0,
+                    "admin=ComponentInfo{com.evil.spyware/.AdminReceiver}",
+                    "",
+                )
+            if args == ["dumpsys", "package", "com.evil.spyware"]:
+                return CommandResult(
+                    0,
+                    "installerPackageName=null\nandroid.permission.SYSTEM_ALERT_WINDOW: granted=true\n",
+                    "",
+                )
+            if args == ["dumpsys", "package", "com.clean.notes"]:
+                return CommandResult(
+                    0,
+                    "installerPackageName=com.android.vending\nandroid.intent.category.LAUNCHER\n",
+                    "",
+                )
+            raise AssertionError(f"Unexpected shell args: {args}")
+
+        mock_adb.shell.side_effect = shell_side_effect
+        results = scanner.scan_user_and_suspicious_apps(
+            adb=mock_adb,
+            serial="SCAN01",
+            protected_packages={"com.android.systemui"},
+            workspace_root=WORKSPACE_ROOT,
+        )
+
+        self.assertEqual([a.package for a in results], ["com.evil.spyware", "com.clean.notes"])
+        spy = results[0]
+        self.assertEqual(spy.risk_level, "HIGH")
+        self.assertTrue(spy.is_sideloaded)
+        self.assertTrue(spy.is_running)
+        self.assertFalse(spy.has_launcher_icon)
+        self.assertTrue(spy.has_accessibility)
+        self.assertTrue(spy.is_device_admin)
+
+        clean = results[1]
+        self.assertEqual(clean.risk_level, "LOW")
+        self.assertFalse(clean.is_sideloaded)
+        self.assertTrue(clean.has_launcher_icon)
+
+    def test_scanner_remove_suspicious_apps_guards_and_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory(dir=WORKSPACE_TMP) as tmpdir:
+            logs_dir = Path(tmpdir) / "logs"
+            mock_adb = MagicMock(spec=ADBClient)
+
+            # Dry run makes zero destructive calls
+            dry = scanner.remove_suspicious_apps(
+                adb=mock_adb,
+                serial="SCAN02",
+                packages=["com.evil.spyware", "com.android.systemui", "bad;pkg"],
+                protected_packages={"com.android.systemui"},
+                dry_run=True,
+                logs_dir=logs_dir,
+            )
+            self.assertEqual(dry.removed, ["com.evil.spyware"])
+            self.assertEqual(dry.skipped_protected, ["com.android.systemui"])
+            mock_adb.shell.assert_not_called()
+
+            # Real removal force-stops, clears admin if any, and uninstalls
+            mock_adb.shell.side_effect = [
+                CommandResult(0, "admin=ComponentInfo{com.evil.spyware/.Adm}", ""),
+                CommandResult(0, "", ""),  # am force-stop
+                CommandResult(0, "", ""),  # dpm remove-active-admin
+                CommandResult(0, "Success", ""),  # pm uninstall
+            ]
+            res = scanner.remove_suspicious_apps(
+                adb=mock_adb,
+                serial="SCAN02",
+                packages=["com.evil.spyware", "com.android.systemui"],
+                protected_packages={"com.android.systemui"},
+                dry_run=False,
+                logs_dir=logs_dir,
+            )
+            self.assertEqual(res.removed, ["com.evil.spyware"])
+            self.assertEqual(res.skipped_protected, ["com.android.systemui"])
+            self.assertTrue(res.log_path is not None and res.log_path.is_file())
 
 
 if __name__ == "__main__":
