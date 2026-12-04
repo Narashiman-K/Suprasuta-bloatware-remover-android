@@ -182,7 +182,10 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         return 0
 
     for app in apps:
-        print(f"[{app.risk_level:6s}] {app.package}  ({'; '.join(app.reasons)})")
+        print(
+            f"[{app.classification:12s} | {app.risk_level:6s}] {app.friendly_name} ({app.provider}) "
+            f"[{app.package}] — {'; '.join(app.reasons)}"
+        )
 
     if args.remove_high_risk:
         high_pkgs = [a.package for a in apps if a.risk_level == "HIGH"]

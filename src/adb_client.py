@@ -155,6 +155,31 @@ class ADBClient:
         self.start_server()
         return self.run(["pair", cleaned, code], timeout=20)
 
+    def switch_to_wireless(self, serial: str, port: int = 5555) -> str:
+        """Enable ADB over TCP/IP on a USB-connected phone and connect to its Wi-Fi IP."""
+        ip_res = self.shell(["ip", "route"], serial=serial, timeout=10)
+        ip_addr = ""
+        for match in re.finditer(r"src\s+(\d+\.\d+\.\d+\.\d+)", ip_res.stdout):
+            ip_addr = match.group(1)
+            break
+        if not ip_addr:
+            addr_res = self.shell(["ip", "addr", "show", "wlan0"], serial=serial, timeout=10)
+            m = re.search(r"inet\s+(\d+\.\d+\.\d+\.\d+)/", addr_res.stdout)
+            if m:
+                ip_addr = m.group(1)
+        if not ip_addr:
+            raise RuntimeError("Could not detect phone's Wi-Fi IP address. Ensure phone is on Wi-Fi.")
+
+        tcp_res = self.run(["tcpip", str(port)], serial=serial, timeout=15)
+        if not tcp_res.ok:
+            raise RuntimeError(f"Failed to enable TCP/IP mode: {tcp_res.combined_output}")
+
+        target = f"{ip_addr}:{port}"
+        conn_res = self.run(["connect", target], timeout=15)
+        if not conn_res.ok or "unable" in conn_res.combined_output.lower():
+            raise RuntimeError(f"Could not connect to {target}: {conn_res.combined_output}")
+        return target
+
     def diagnose_usb_state(self) -> Optional[str]:
         """Return a helpful diagnostic hint if a phone is in Fastboot or missing a USB driver."""
         fastboot_bin = self.adb_path.with_name(

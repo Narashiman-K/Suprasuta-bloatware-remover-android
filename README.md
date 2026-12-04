@@ -67,19 +67,12 @@ A popup appears on your Android screen asking **"Allow USB debugging?"**:
 
 As soon as you tap **Allow**, the wizard automatically advances and opens the **Live Phone Mirror**.
 
-### Step 5: Control Your Phone & Review Safe Apps to Remove
-Once connected:
-- A **60 FPS mirror window (`scrcpy`)** opens alongside the app, **and** an **in-app mirror & remote control panel** appears on the right side of the wizard.
-- On the left side, pick your safety mode:
-  - **Basic (Default):** Everyday safe bloatware (social, media, shopping, carrier apps).
-  - **Advanced:** Full verified safe list for your Android version (still strictly safe-list only).
-- Check the apps you want to **Remove**, or uncheck any app you want to **Keep**. Use **Select All**, **Keep All**, **Defaults**, or the **Filter** search box.
-- *(Optional)* Confirm or browse for an `.apk` file to install.
-
-### Step 6: Preview First (Recommended) & Run Setup
-1. Click **"Preview Only (Safe Dry Run)"** to see exactly what will be removed without changing anything on the phone.
-2. Click **"Start Setup"** to clean the selected bloatware and install your APK.
-3. Review the completion summary!
+### Step 5: Use Any of the 4 Independent Tabs
+Once connected (via USB or click **"Switch to Wi-Fi (Unplug Cable)"** to go wireless!):
+1. **1. Phone Screen Mirror (Completely Independent):** Open the 60 FPS mirror window or use the in-app phone screen, Back/Home/Recents/Wake/Power buttons, and laptop keyboard typing—without touching bloatware.
+2. **2. Clean Bloatware (Completely Independent):** Pick **Basic (Default)** or **Advanced**, read plain-English **What It Does** and **Who Built It** (`Google`, `Phone Maker`, `Mobile Carrier`, `Outsider / Third-Party`) for every app, toggle Remove/Keep, run **Preview Only (Safe Dry Run)**, or **Clean Selected Bloatware** (with 1-click **Undo / Restore**).
+3. **3. Adware & Malware Scan (Completely Independent):** Automatically separates **Adware Apps** (popups, system ads, app recommenders), **Malware / Hidden Risks** (no home-screen icon, Accessibility/Device Admin abuse), and **Normal User Apps** in a scrollable horizontal & vertical table.
+4. **4. Install App (APK) (Completely Independent):** Install any `.apk` and auto-grant permissions safely on Android 5–15+.
 
 ---
 

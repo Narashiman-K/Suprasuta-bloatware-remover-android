@@ -31,6 +31,9 @@ class SafeCandidate:
     package: str
     category: str
     is_basic_default: bool = True
+    friendly_name: str = ""
+    provider: str = ""
+    description: str = ""
 
 
 @dataclass
@@ -210,6 +213,80 @@ def plan_debloat(
     return matched, skipped_protected
 
 
+_DESC_CACHE: Optional[Dict[str, Dict[str, str]]] = None
+
+
+def load_app_descriptions(workspace_root: Optional[Path] = None) -> Dict[str, Dict[str, str]]:
+    """Load plain-English app names, providers, and descriptions from profiles/app_descriptions.json."""
+    global _DESC_CACHE
+    if _DESC_CACHE is not None and workspace_root is None:
+        return _DESC_CACHE
+    root = Path(workspace_root) if workspace_root else bootstrap.get_workspace_root()
+    desc_path = root / "profiles" / "app_descriptions.json"
+    if not desc_path.is_file():
+        return {}
+    try:
+        loaded = json.loads(desc_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if workspace_root is None:
+        _DESC_CACHE = loaded
+    return loaded
+
+
+def infer_provider_label(pkg: str, category: str = "", installer_pkg: str = "") -> str:
+    """Return a clear, non-technical origin label (Google, Phone Maker, Carrier, or Outsider)."""
+    p = pkg.lower()
+    if p.startswith("com.google.") or category == "google":
+        return "Google"
+    if "carrier" in category or any(
+        x in p for x in ("verizon", "vzw", ".att", "att.", "tmobile", "sprint", "orange", "vodafone", "docomo", "logiadeck")
+    ):
+        return "Mobile Carrier"
+    if p.startswith(("com.samsung", "com.sec.", "com.osp.app", "com.knox")):
+        return "Phone Maker (Samsung)"
+    if p.startswith(("com.miui", "com.xiaomi", "com.mi.", "miui.", "com.redmi", "com.poco")):
+        return "Phone Maker (Xiaomi)"
+    if p.startswith(("com.oppo", "com.coloros", "com.oplus", "com.heytap", "com.nearme", "com.realme", "com.finshell")):
+        return "Phone Maker (OPPO / Realme)"
+    if p.startswith(("com.oneplus", "net.oneplus", "cn.oneplus")):
+        return "Phone Maker (OnePlus)"
+    if p.startswith(("com.vivo", "com.bbk", "com.iqoo")):
+        return "Phone Maker (Vivo)"
+    if p.startswith("com.motorola"):
+        return "Phone Maker (Motorola)"
+    if p.startswith(("com.lenovo", "com.zui")):
+        return "Phone Maker (Lenovo)"
+    if p.startswith(("com.huawei", "com.hihonor", "com.honor")):
+        return "Phone Maker (Huawei / Honor)"
+    if p.startswith("com.android."):
+        return "Android System (AOSP)"
+    if installer_pkg == "com.android.vending":
+        return "Outsider / Play Store App"
+    return "Outsider / Third-Party"
+
+
+def describe_package(
+    pkg: str,
+    descriptions: Optional[Dict[str, Dict[str, str]]] = None,
+    category: str = "",
+    installer_pkg: str = "",
+) -> Tuple[str, str, str]:
+    """Return (friendly_name, provider, plain_english_description) for any package."""
+    catalog = descriptions if descriptions is not None else load_app_descriptions()
+    entry = catalog.get(pkg)
+    tail = pkg.split(".")[-1].replace("_", " ").replace("-", " ").title()
+    if entry:
+        name = entry.get("name") or tail
+        provider = entry.get("provider") or infer_provider_label(pkg, category, installer_pkg)
+        desc = entry.get("desc") or f"Pre-installed component ({tail})."
+        return name, provider, desc
+
+    provider = infer_provider_label(pkg, category, installer_pkg)
+    cat_note = f" ({category})" if category else ""
+    return tail, provider, f"Installed app component{cat_note} from {provider}."
+
+
 def scan_safe_candidates(
     adb: ADBClient,
     serial: str,
@@ -232,17 +309,23 @@ def scan_safe_candidates(
         for pkg in pkgs
         if pkg not in active_profile.protected
     }
+    descriptions = load_app_descriptions(root)
 
     installed = get_installed_packages(adb, serial)
     matched, skipped_protected = plan_debloat(installed, active_profile)
-    candidates = [
-        SafeCandidate(
-            package=pkg,
-            category=cat,
-            is_basic_default=(mode == "basic" or pkg in basic_pkgs),
+    candidates: List[SafeCandidate] = []
+    for pkg, cat in matched:
+        fname, provider, desc = describe_package(pkg, descriptions=descriptions, category=cat)
+        candidates.append(
+            SafeCandidate(
+                package=pkg,
+                category=cat,
+                is_basic_default=(mode == "basic" or pkg in basic_pkgs),
+                friendly_name=fname,
+                provider=provider,
+                description=desc,
+            )
         )
-        for pkg, cat in matched
-    ]
     return candidates, skipped_protected
 
 

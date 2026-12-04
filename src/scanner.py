@@ -1,4 +1,4 @@
-"""Sideloaded, hidden, and suspicious background app scanner & safe remover."""
+"""Fast Adware, Sideloaded, Hidden & Background Malware Scanner & Safe Remover."""
 
 from __future__ import annotations
 
@@ -13,15 +13,64 @@ from src import bootstrap, debloater
 from src.adb_client import ADBClient
 
 TRUSTED_INSTALLERS: Set[str] = {
-    "com.android.vending",           # Google Play Store
+    "com.android.vending",              # Google Play Store
     "com.sec.android.app.samsungapps",  # Samsung Galaxy Store
-    "com.amazon.venezia",            # Amazon Appstore
-    "com.huawei.appmarket",          # Huawei AppGallery
-    "com.xiaomi.mipicks",            # Xiaomi GetApps
+    "com.amazon.venezia",               # Amazon Appstore
+    "com.huawei.appmarket",             # Huawei AppGallery
+    "com.xiaomi.mipicks",               # Xiaomi GetApps
 }
 
+# Known system & third-party adware / ad-pushers / popup-cleaners (never in protected)
+KNOWN_ADWARE_PACKAGES: Set[str] = {
+    "com.miui.msa.global",
+    "com.miui.systemAdSolution",
+    "com.miui.analytics",
+    "com.xiaomi.joyose",
+    "com.facebook.appmanager",
+    "com.facebook.services",
+    "com.facebook.system",
+    "com.ironsource.appcloud.oobe",
+    "com.ironsource.appcloud.oobe.huawei",
+    "com.LogiaGroup.LogiaDeck",
+    "com.logiagroup.logiadeck.att",
+    "com.aura.oobe.motorola",
+    "com.aura.oobe.samsung",
+    "com.aura.oobe.samsung.gl",
+    "com.taboola.mip",
+    "com.glance.internet",
+    "com.glance.lockscreenM",
+    "com.cleanmaster.mguard",
+    "com.cleanmaster.security",
+    "com.dianxinos.optimizer.duplay",
+    "com.duapps.cleaner",
+    "com.apusapps.launcher",
+    "com.qihoo360.mobilesafe",
+}
+
+ADWARE_PACKAGE_KEYWORDS: tuple[str, ...] = (
+    "systemadsolution",
+    "msa.global",
+    "adservice",
+    "adservices",
+    "adware",
+    "appcloud",
+    "ironsource",
+    "logiadeck",
+    "dtignite",
+    "taboola",
+    "applovin",
+    "cleanmaster",
+    "duapps",
+    "apusapps",
+    "rambooster",
+    "junkcleaner",
+    "batterybooster",
+    "lockscreenad",
+    "popads",
+)
+
 RISKY_PERMISSIONS: Dict[str, str] = {
-    "android.permission.SYSTEM_ALERT_WINDOW": "Draw overlays over other apps",
+    "android.permission.SYSTEM_ALERT_WINDOW": "Draw popups/overlays over other apps",
     "android.permission.REQUEST_INSTALL_PACKAGES": "Can silently install other APKs",
     "android.permission.READ_SMS": "Read SMS messages / OTPs",
     "android.permission.RECEIVE_SMS": "Intercept incoming SMS",
@@ -35,7 +84,7 @@ RISKY_PERMISSIONS: Dict[str, str] = {
 
 @dataclass
 class ScannedApp:
-    """Risk and provenance assessment for a user-installed/sideloaded package."""
+    """Risk, adware classification, origin, and plain-English details for a scanned app."""
 
     package: str
     installer: str
@@ -47,12 +96,18 @@ class ScannedApp:
     has_accessibility: bool = False
     risky_permissions: List[str] = field(default_factory=list)
     risk_level: str = "LOW"
+    classification: str = "USER_APP"  # "ADWARE" | "MALWARE_RISK" | "USER_APP"
+    is_adware: bool = False
+    is_system_adware: bool = False
+    friendly_name: str = ""
+    provider: str = ""
+    description: str = ""
     reasons: List[str] = field(default_factory=list)
 
 
 @dataclass
 class MalwareRemovalResult:
-    """Outcome of removing selected suspicious/sideloaded apps."""
+    """Outcome of removing selected suspicious/adware/sideloaded apps."""
 
     serial: str
     dry_run: bool
@@ -78,7 +133,6 @@ def _parse_user_packages_with_installer(adb: ADBClient, serial: str) -> Dict[str
         line = raw_line.strip()
         if not line.startswith("package:"):
             continue
-        # Format: "package:com.foo.bar  installer=com.android.vending" or "installer=null"
         body = line[len("package:") :].strip()
         parts = body.split()
         pkg = parts[0].strip()
@@ -91,6 +145,21 @@ def _parse_user_packages_with_installer(adb: ADBClient, serial: str) -> Dict[str
                 installer_name = "" if val in ("null", "none", "") else val
         packages[pkg] = installer_name
     return packages
+
+
+def _get_system_packages(adb: ADBClient, serial: str) -> Set[str]:
+    """Return system (-s) package names to catch preinstalled OEM/carrier adware."""
+    res = adb.shell(["pm", "list", "packages", "-s"], serial=serial, timeout=30)
+    if not res.ok:
+        return set()
+    pkgs: Set[str] = set()
+    for line in res.stdout.splitlines():
+        line = line.strip()
+        if line.startswith("package:"):
+            pkg = line.split(":", 1)[1].strip()
+            if debloater._is_valid_package_id(pkg):
+                pkgs.add(pkg)
+    return pkgs
 
 
 def _get_running_processes_and_services(adb: ADBClient, serial: str) -> Set[str]:
@@ -152,6 +221,42 @@ def _get_device_admin_components(adb: ADBClient, serial: str) -> Dict[str, List[
     return admins
 
 
+def _bulk_query_launcher_packages(adb: ADBClient, serial: str) -> Optional[Set[str]]:
+    """Fast single-call query for all packages with a home-screen launcher icon (Android 7+)."""
+    res = adb.shell(
+        [
+            "cmd",
+            "package",
+            "query-activities",
+            "-a",
+            "android.intent.action.MAIN",
+            "-c",
+            "android.intent.category.LAUNCHER",
+        ],
+        serial=serial,
+        timeout=20,
+    )
+    if not res.ok or "unknown" in res.combined_output.lower() or "not found" in res.combined_output.lower():
+        return None
+    launchers: Set[str] = set()
+    for match in re.finditer(r"packageName=([A-Za-z0-9_.-]+)", res.stdout):
+        launchers.add(match.group(1))
+    return launchers if launchers else None
+
+
+def _bulk_query_appop_allowed(adb: ADBClient, serial: str, op_name: str) -> Optional[Set[str]]:
+    """Fast single-call query for packages granted a special AppOp (Android 8+)."""
+    res = adb.shell(["cmd", "appops", "query-op", "--user", "0", op_name, "allow"], serial=serial, timeout=15)
+    if not res.ok or "unknown" in res.combined_output.lower() or "not found" in res.combined_output.lower():
+        return None
+    allowed: Set[str] = set()
+    for line in res.stdout.splitlines():
+        pkg = line.strip()
+        if pkg and "." in pkg and debloater._is_valid_package_id(pkg):
+            allowed.add(pkg)
+    return allowed
+
+
 def _inspect_package_details(
     adb: ADBClient, serial: str, pkg: str
 ) -> tuple[Optional[bool], List[str], Optional[str]]:
@@ -171,17 +276,38 @@ def _inspect_package_details(
 
     found_perms: List[str] = []
     for perm in RISKY_PERMISSIONS:
-        # Match either granted=true lines or declared/requested permission blocks
         if re.search(rf"{re.escape(perm)}.*?granted=true", text):
             found_perms.append(perm)
 
     return has_launcher, found_perms, installer_override
 
 
-def _score_risk(app: ScannedApp) -> tuple[str, List[str]]:
+def _matches_adware_signature(pkg: str, desc_text: str) -> bool:
+    if pkg in KNOWN_ADWARE_PACKAGES:
+        return True
+    lower_pkg = pkg.lower()
+    if any(kw in lower_pkg for kw in ADWARE_PACKAGE_KEYWORDS):
+        return True
+    lower_desc = (desc_text or "").lower()
+    ad_phrases = (
+        "displays ads",
+        "system ads",
+        "shows ads",
+        "adware",
+        "in-app advertisements",
+        "installs apps silently",
+        "app recommendations",
+    )
+    return any(phrase in lower_desc for phrase in ad_phrases)
+
+
+def _score_and_classify(app: ScannedApp) -> tuple[str, str, List[str]]:
     reasons: List[str] = []
     score = 0
 
+    if app.is_adware:
+        score += 3
+        reasons.append("Adware / popup or silent app-recommender signature detected")
     if app.has_accessibility:
         score += 3
         reasons.append("Active Accessibility Service (can read screen / auto-tap)")
@@ -191,10 +317,10 @@ def _score_risk(app: ScannedApp) -> tuple[str, List[str]]:
     if app.has_launcher_icon is False:
         score += 2
         reasons.append("Hidden app (no home-screen launcher icon)")
-    if app.is_sideloaded:
+    if app.is_sideloaded and not app.is_system_adware:
         score += 2
         source_label = app.installer or "unknown/local APK"
-        reasons.append(f"Sideloaded (installer: {source_label})")
+        reasons.append(f"Sideloaded outside Play Store (source: {source_label})")
     if app.is_running:
         score += 1
         reasons.append("Currently running in background")
@@ -211,12 +337,22 @@ def _score_risk(app: ScannedApp) -> tuple[str, List[str]]:
         reasons.append("Sensitive permissions: " + ", ".join(labels[:4]))
 
     if score >= 4:
-        return "HIGH", reasons
-    if score >= 2:
-        return "MEDIUM", reasons
-    if not reasons:
-        reasons.append("Installed from trusted store")
-    return "LOW", reasons
+        risk = "HIGH"
+    elif score >= 2:
+        risk = "MEDIUM"
+    else:
+        risk = "LOW"
+        if not reasons:
+            reasons.append("Installed from trusted store with normal behavior")
+
+    if app.is_adware:
+        classification = "ADWARE"
+    elif risk in ("HIGH", "MEDIUM"):
+        classification = "MALWARE_RISK"
+    else:
+        classification = "USER_APP"
+
+    return risk, classification, reasons
 
 
 def scan_user_and_suspicious_apps(
@@ -225,27 +361,83 @@ def scan_user_and_suspicious_apps(
     protected_packages: Optional[Set[str]] = None,
     workspace_root: Optional[Path] = None,
 ) -> List[ScannedApp]:
-    """Scan all third-party/sideloaded apps for hidden icons, background runs, and risky access."""
+    """Fast scan separating Adware, Malware/Hidden Risks, and Normal User Apps."""
     root = Path(workspace_root) if workspace_root else bootstrap.get_workspace_root()
     protected = (
         set(protected_packages)
         if protected_packages is not None
         else debloater._load_global_protected(root)
     )
+    descriptions = debloater.load_app_descriptions(root)
 
     user_pkgs = _parse_user_packages_with_installer(adb, serial)
+    system_pkgs = _get_system_packages(adb, serial)
     running_pkgs = _get_running_processes_and_services(adb, serial)
     accessibility_pkgs = _get_accessibility_packages(adb, serial)
     admin_map = _get_device_admin_components(adb, serial)
 
-    results: List[ScannedApp] = []
-    for pkg, installer_name in sorted(user_pkgs.items()):
-        if pkg in protected:
-            continue
+    bulk_launchers = _bulk_query_launcher_packages(adb, serial)
+    bulk_overlays = _bulk_query_appop_allowed(adb, serial, "SYSTEM_ALERT_WINDOW")
+    bulk_installers = _bulk_query_appop_allowed(adb, serial, "REQUEST_INSTALL_PACKAGES")
+    have_bulk = bulk_launchers is not None
 
-        has_launcher, risky_perms, inst_detail = _inspect_package_details(adb, serial, pkg)
-        effective_installer = inst_detail if inst_detail is not None else installer_name
-        is_sideloaded = effective_installer not in TRUSTED_INSTALLERS
+    # Include known preinstalled adware packages that are NOT protected
+    system_adware_hits = {
+        pkg
+        for pkg in system_pkgs
+        if pkg not in protected
+        and _matches_adware_signature(pkg, descriptions.get(pkg, {}).get("desc", ""))
+    }
+
+    results: List[ScannedApp] = []
+    all_targets: List[tuple[str, str, bool]] = [
+        (pkg, inst, False) for pkg, inst in sorted(user_pkgs.items()) if pkg not in protected
+    ] + [(pkg, "Pre-installed", True) for pkg in sorted(system_adware_hits) if pkg not in user_pkgs]
+
+    for pkg, installer_name, is_sys_adware in all_targets:
+        fname, provider, desc = debloater.describe_package(
+            pkg, descriptions=descriptions, installer_pkg=installer_name
+        )
+        is_sideloaded = (not is_sys_adware) and (installer_name not in TRUSTED_INSTALLERS)
+
+        risky_perms: List[str] = []
+        has_launcher: Optional[bool]
+        effective_installer = installer_name
+
+        if have_bulk and not is_sys_adware:
+            has_launcher = pkg in bulk_launchers  # type: ignore[operator]
+            if bulk_overlays and pkg in bulk_overlays:
+                risky_perms.append("android.permission.SYSTEM_ALERT_WINDOW")
+            if bulk_installers and pkg in bulk_installers:
+                risky_perms.append("android.permission.REQUEST_INSTALL_PACKAGES")
+            # Deep dumpsys only for sideloaded / hidden / overlay / admin / accessibility candidates
+            if (
+                is_sideloaded
+                or not has_launcher
+                or pkg in accessibility_pkgs
+                or pkg in admin_map
+                or bool(risky_perms)
+            ):
+                dl_launcher, dl_perms, dl_inst = _inspect_package_details(adb, serial, pkg)
+                if dl_launcher is not None:
+                    has_launcher = dl_launcher
+                if dl_inst is not None:
+                    effective_installer = dl_inst
+                    is_sideloaded = effective_installer not in TRUSTED_INSTALLERS
+                for p in dl_perms:
+                    if p not in risky_perms:
+                        risky_perms.append(p)
+        elif not is_sys_adware:
+            has_launcher, risky_perms, dl_inst = _inspect_package_details(adb, serial, pkg)
+            if dl_inst is not None:
+                effective_installer = dl_inst
+                is_sideloaded = effective_installer not in TRUSTED_INSTALLERS
+        else:
+            has_launcher = False
+
+        adware_flag = is_sys_adware or _matches_adware_signature(pkg, desc) or (
+            is_sideloaded and "android.permission.SYSTEM_ALERT_WINDOW" in risky_perms
+        )
 
         app = ScannedApp(
             package=pkg,
@@ -257,14 +449,27 @@ def scan_user_and_suspicious_apps(
             device_admin_components=admin_map.get(pkg, []),
             has_accessibility=pkg in accessibility_pkgs,
             risky_permissions=risky_perms,
+            is_adware=adware_flag,
+            is_system_adware=is_sys_adware,
+            friendly_name=fname,
+            provider=provider,
+            description=desc,
         )
-        risk_level, reasons = _score_risk(app)
-        app.risk_level = risk_level
+        risk, classification, reasons = _score_and_classify(app)
+        app.risk_level = risk
+        app.classification = classification
         app.reasons = reasons
         results.append(app)
 
-    rank = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
-    results.sort(key=lambda a: (rank.get(a.risk_level, 3), a.package))
+    cls_rank = {"ADWARE": 0, "MALWARE_RISK": 1, "USER_APP": 2}
+    risk_rank = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
+    results.sort(
+        key=lambda a: (
+            cls_rank.get(a.classification, 3),
+            risk_rank.get(a.risk_level, 3),
+            a.package,
+        )
+    )
     return results
 
 
@@ -306,7 +511,7 @@ def remove_suspicious_apps(
     logs_dir: Optional[Path] = None,
     workspace_root: Optional[Path] = None,
 ) -> MalwareRemovalResult:
-    """Force-stop and cleanly uninstall selected user-installed/sideloaded/malware apps."""
+    """Force-stop and cleanly uninstall selected user-installed/adware/sideloaded apps."""
     root = Path(workspace_root) if workspace_root else bootstrap.get_workspace_root()
     protected = (
         set(protected_packages)
@@ -328,14 +533,11 @@ def remove_suspicious_apps(
             result.removed.append(pkg)
             continue
 
-        # 1. Stop active background processes immediately
         adb.shell(["am", "force-stop", pkg], serial=serial, timeout=15)
 
-        # 2. Attempt to remove active device admin if present
         for comp in admin_map.get(pkg, []):
             adb.shell(["dpm", "remove-active-admin", comp], serial=serial, timeout=15)
 
-        # 3. Full uninstall for user-installed/sideloaded APK (removes APK + payload)
         res = adb.shell(["pm", "uninstall", pkg], serial=serial, timeout=30)
         out_lower = res.combined_output.lower()
         if res.ok and "failure" not in out_lower:
@@ -347,12 +549,11 @@ def remove_suspicious_apps(
             result.failed.append(
                 {
                     "package": pkg,
-                    "error": "Blocked by Device Admin. Deactivate it in Settings -> Security -> Device admin apps (using the live mirror), then retry.",
+                    "error": "Blocked by Device Admin. Deactivate it in Settings -> Security -> Device admin apps (using the Phone Mirror tab), then retry.",
                 }
             )
             continue
 
-        # Fallback for stub/preloaded user-0 packages
         fallback_res = adb.shell(
             ["pm", "uninstall", "-k", "--user", "0", pkg], serial=serial, timeout=30
         )

@@ -730,7 +730,7 @@ class TestCoreProvisioner(unittest.TestCase):
         self.assertTrue(logo.is_file())
         self.assertTrue(logo.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
 
-    def test_scanner_detects_hidden_sideloaded_background_and_admin_apps(self) -> None:
+    def test_scanner_detects_adware_malware_and_user_apps_separately(self) -> None:
         mock_adb = MagicMock(spec=ADBClient)
 
         def shell_side_effect(args, serial, timeout=60):
@@ -739,28 +739,43 @@ class TestCoreProvisioner(unittest.TestCase):
                     0,
                     "\n".join(
                         [
-                            "package:com.evil.spyware  installer=null",
+                            "package:com.evil.trojan  installer=null",
+                            "package:com.popup.adware  installer=null",
                             "package:com.clean.notes  installer=com.android.vending",
                             "package:com.android.systemui  installer=null",
                         ]
                     ),
                     "",
                 )
+            if args == ["pm", "list", "packages", "-s"]:
+                return CommandResult(
+                    0,
+                    "package:com.miui.msa.global\npackage:com.android.systemui",
+                    "",
+                )
             if args == ["ps", "-A"]:
                 return CommandResult(1, "", "bad pid '-A'")
             if args == ["ps"]:
-                return CommandResult(0, "u0_a123 456 1 0 0 S com.evil.spyware:bg", "")
+                return CommandResult(0, "u0_a123 456 1 0 0 S com.evil.trojan:bg", "")
             if args == ["dumpsys", "activity", "services"]:
-                return CommandResult(0, "ServiceRecord{abc u0 com.evil.spyware/.BgSvc}", "")
+                return CommandResult(0, "ServiceRecord{abc u0 com.evil.trojan/.BgSvc}", "")
             if args == ["settings", "get", "secure", "enabled_accessibility_services"]:
-                return CommandResult(0, "com.evil.spyware/.AccSvc", "")
+                return CommandResult(0, "com.evil.trojan/.AccSvc", "")
             if args == ["dumpsys", "device_policy"]:
                 return CommandResult(
                     0,
-                    "admin=ComponentInfo{com.evil.spyware/.AdminReceiver}",
+                    "admin=ComponentInfo{com.evil.trojan/.AdminReceiver}",
                     "",
                 )
-            if args == ["dumpsys", "package", "com.evil.spyware"]:
+            if args[:3] == ["cmd", "package", "query-activities"]:
+                return CommandResult(0, "packageName=com.clean.notes", "")
+            if args[:3] == ["cmd", "appops", "query-op"] and "SYSTEM_ALERT_WINDOW" in args:
+                return CommandResult(0, "com.popup.adware", "")
+            if args[:3] == ["cmd", "appops", "query-op"]:
+                return CommandResult(0, "", "")
+            if args == ["dumpsys", "package", "com.evil.trojan"]:
+                return CommandResult(0, "installerPackageName=null\n", "")
+            if args == ["dumpsys", "package", "com.popup.adware"]:
                 return CommandResult(
                     0,
                     "installerPackageName=null\nandroid.permission.SYSTEM_ALERT_WINDOW: granted=true\n",
@@ -782,19 +797,56 @@ class TestCoreProvisioner(unittest.TestCase):
             workspace_root=WORKSPACE_ROOT,
         )
 
-        self.assertEqual([a.package for a in results], ["com.evil.spyware", "com.clean.notes"])
-        spy = results[0]
-        self.assertEqual(spy.risk_level, "HIGH")
-        self.assertTrue(spy.is_sideloaded)
-        self.assertTrue(spy.is_running)
-        self.assertFalse(spy.has_launcher_icon)
-        self.assertTrue(spy.has_accessibility)
-        self.assertTrue(spy.is_device_admin)
+        by_pkg = {a.package: a for a in results}
+        self.assertNotIn("com.android.systemui", by_pkg)
 
-        clean = results[1]
+        # System adware & sideloaded overlay adware both classified as ADWARE
+        self.assertEqual(by_pkg["com.miui.msa.global"].classification, "ADWARE")
+        self.assertEqual(by_pkg["com.miui.msa.global"].provider, "Phone Maker (Xiaomi)")
+        self.assertEqual(by_pkg["com.popup.adware"].classification, "ADWARE")
+
+        # Hidden Accessibility + Device Admin trojan classified as HIGH MALWARE_RISK
+        trojan = by_pkg["com.evil.trojan"]
+        self.assertEqual(trojan.classification, "MALWARE_RISK")
+        self.assertEqual(trojan.risk_level, "HIGH")
+        self.assertTrue(trojan.is_sideloaded)
+        self.assertTrue(trojan.is_running)
+        self.assertFalse(trojan.has_launcher_icon)
+        self.assertTrue(trojan.has_accessibility)
+        self.assertTrue(trojan.is_device_admin)
+
+        # Clean Play Store app classified as LOW USER_APP
+        clean = by_pkg["com.clean.notes"]
+        self.assertEqual(clean.classification, "USER_APP")
         self.assertEqual(clean.risk_level, "LOW")
         self.assertFalse(clean.is_sideloaded)
         self.assertTrue(clean.has_launcher_icon)
+
+    def test_app_descriptions_and_switch_to_wireless(self) -> None:
+        descs = debloater.load_app_descriptions(WORKSPACE_ROOT)
+        self.assertGreater(len(descs), 3000)
+        name, provider, desc = debloater.describe_package(
+            "com.google.android.youtube", descriptions=descs
+        )
+        self.assertEqual(provider, "Google")
+        self.assertTrue(len(name) > 0 and len(desc) > 0)
+
+        client = ADBClient(workspace_root=WORKSPACE_ROOT)
+        with patch.object(
+            client,
+            "shell",
+            return_value=CommandResult(0, "default via 192.168.1.1 dev wlan0 src 192.168.1.42", ""),
+        ):
+            with patch.object(
+                client,
+                "run",
+                side_effect=[
+                    CommandResult(0, "restarting in TCP mode port: 5555", ""),
+                    CommandResult(0, "connected to 192.168.1.42:5555", ""),
+                ],
+            ):
+                target = client.switch_to_wireless("SER123")
+                self.assertEqual(target, "192.168.1.42:5555")
 
     def test_scanner_remove_suspicious_apps_guards_and_dry_run(self) -> None:
         with tempfile.TemporaryDirectory(dir=WORKSPACE_TMP) as tmpdir:
