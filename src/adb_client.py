@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import platform
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -134,6 +135,80 @@ class ADBClient:
     def start_server(self) -> CommandResult:
         """Silently ensure the ADB server daemon is running."""
         return self.run(["start-server"], timeout=30)
+
+    def connect_wireless(self, host_port: str) -> CommandResult:
+        """Connect ADB over Wi-Fi to `ip:port`."""
+        cleaned = host_port.strip()
+        if not re.match(r"^[A-Za-z0-9._-]+:\d{1,5}$", cleaned):
+            raise ValueError(f"Invalid Wi-Fi ADB address (expected ip:port): {host_port!r}")
+        self.start_server()
+        return self.run(["connect", cleaned], timeout=15)
+
+    def pair_wireless(self, host_port: str, pairing_code: str) -> CommandResult:
+        """Pair Wireless Debugging (`ip:port` + 6-digit pairing code) on Android 11+."""
+        cleaned = host_port.strip()
+        code = pairing_code.strip()
+        if not re.match(r"^[A-Za-z0-9._-]+:\d{1,5}$", cleaned):
+            raise ValueError(f"Invalid pairing address (expected ip:port): {host_port!r}")
+        if not re.match(r"^\d{4,10}$", code):
+            raise ValueError("Invalid wireless pairing code.")
+        self.start_server()
+        return self.run(["pair", cleaned, code], timeout=20)
+
+    def diagnose_usb_state(self) -> Optional[str]:
+        """Return a helpful diagnostic hint if a phone is in Fastboot or missing a USB driver."""
+        fastboot_bin = self.adb_path.with_name(
+            "fastboot.exe" if platform.system().lower() == "windows" else "fastboot"
+        )
+        if fastboot_bin.is_file():
+            try:
+                fb = subprocess.run(
+                    [str(fastboot_bin), "devices"],
+                    timeout=5,
+                    **self._subprocess_kwargs(),
+                )
+                if fb.returncode == 0 and fb.stdout.strip():
+                    return (
+                        "Device detected in Fastboot/Bootloader mode (not normal Android). "
+                        "Hold the Power button for ~12 seconds to reboot into Android OS."
+                    )
+            except Exception:
+                pass
+
+        if platform.system().lower() == "windows":
+            try:
+                ps_cmd = (
+                    "Get-PnpDevice -PresentOnly | "
+                    "Where-Object { $_.Status -eq 'Error' } | "
+                    "ForEach-Object { "
+                    "$p = $_ | Get-PnpDeviceProperty -KeyName 'DEVPKEY_Device_CompatibleIds','DEVPKEY_Device_ProblemCode' -ErrorAction SilentlyContinue; "
+                    "$c = ($p | Where-Object KeyName -eq 'DEVPKEY_Device_CompatibleIds').Data -join ','; "
+                    "$code = ($p | Where-Object KeyName -eq 'DEVPKEY_Device_ProblemCode').Data; "
+                    "if ($c -match 'SubClass_42') { Write-Output ($_.FriendlyName + '|' + $c + '|' + $code) } "
+                    "}"
+                )
+                kwargs = self._subprocess_kwargs()
+                res = subprocess.run(
+                    ["powershell", "-NoProfile", "-Command", ps_cmd],
+                    timeout=8,
+                    **kwargs,
+                )
+                for line in (res.stdout or "").splitlines():
+                    parts = line.strip().split("|")
+                    if len(parts) >= 3:
+                        name, compat, code = parts[0], parts[1], parts[2]
+                        if "Prot_03" in compat:
+                            return (
+                                f"Detected '{name}' in Fastboot/Bootloader mode (Windows driver missing, code {code}). "
+                                "Hold the phone's Power button for ~12 seconds to reboot normally into Android OS."
+                            )
+                        return (
+                            f"Detected '{name}' in Android USB mode without a Windows driver (code {code}). "
+                            "Install the manufacturer/Google ADB USB driver and ensure the phone is unlocked."
+                        )
+            except Exception:
+                pass
+        return None
 
     def get_prop(self, serial: str, prop_name: str) -> str:
         """Read a single Android system property safely."""

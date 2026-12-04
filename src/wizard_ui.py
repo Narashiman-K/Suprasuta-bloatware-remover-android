@@ -291,6 +291,10 @@ def launch_wizard(workspace_root: Optional[Path] = None) -> int:
             self.live_embed_var = tk.BooleanVar(value=True)
             self.mirror_status_var = tk.StringVar(value="Connect a phone to start mirroring.")
             self.type_text_var = tk.StringVar()
+            self.usb_hint_var = tk.StringVar(value="")
+            self.wifi_addr_var = tk.StringVar(value="")
+            self.wifi_code_var = tk.StringVar(value="")
+            self.diag_counter = 0
 
             self._build_layout()
             self._show_step(1)
@@ -587,28 +591,51 @@ def launch_wizard(workspace_root: Optional[Path] = None) -> int:
 
             broken_box = ttk.LabelFrame(
                 self.content_frame,
-                text="Broken or Unresponsive Screen?",
+                text="Broken Screen or Wireless Connection",
                 padding=10,
             )
-            broken_box.pack(fill="x", pady=(0, 14))
+            broken_box.pack(fill="x", pady=(0, 10))
             ttk.Label(
                 broken_box,
                 text=(
-                    "• If USB Debugging was ALREADY enabled: just plug in the USB cable — the mirror "
-                    "opens automatically and you can control everything from this laptop.\n"
-                    "• If touch is dead and USB Debugging is OFF: plug a standard USB mouse into the "
-                    "phone using an OTG adapter to enable USB Debugging once, or try USB Mouse Mode."
+                    "• If USB Debugging was ALREADY enabled: plug in the USB cable — mirroring starts automatically.\n"
+                    "• If the screen is completely dead & USB Debugging is OFF: connect a USB-C HDMI + USB Mouse "
+                    "hub to a monitor/TV to unlock and enable USB or Wireless Debugging once."
                 ),
-                wraplength=640,
+                wraplength=650,
                 justify="left",
                 font=("Segoe UI", 9),
             ).pack(anchor="w")
-            if self.scrcpy_ready:
+
+            broken_btns = ttk.Frame(broken_box)
+            broken_btns.pack(anchor="w", pady=(6, 6))
+            ttk.Button(
+                broken_btns,
+                text="Broken Screen Step-by-Step Guide",
+                command=self._show_broken_screen_guide,
+            ).pack(side="left", padx=(0, 8))
+            if self.scrcpy_ready and platform.system().lower() == "linux":
                 ttk.Button(
-                    broken_box,
+                    broken_btns,
                     text="Try USB Mouse Mode (OTG)",
                     command=self._launch_otg_mode,
-                ).pack(anchor="w", pady=(6, 0))
+                ).pack(side="left")
+
+            wifi_row = ttk.Frame(broken_box)
+            wifi_row.pack(fill="x", pady=(2, 0))
+            ttk.Label(wifi_row, text="Wi-Fi ADB (IP:Port):").pack(side="left", padx=(0, 4))
+            ttk.Entry(wifi_row, textvariable=self.wifi_addr_var, width=20).pack(
+                side="left", padx=(0, 6)
+            )
+            ttk.Label(wifi_row, text="Pair Code (if first time):").pack(
+                side="left", padx=(0, 4)
+            )
+            ttk.Entry(wifi_row, textvariable=self.wifi_code_var, width=10).pack(
+                side="left", padx=(0, 6)
+            )
+            ttk.Button(
+                wifi_row, text="Connect Wi-Fi", command=self._connect_wireless_adb
+            ).pack(side="left")
 
             status_row = ttk.Frame(self.content_frame)
             status_row.pack(anchor="w", fill="x")
@@ -620,6 +647,15 @@ def launch_wizard(workspace_root: Optional[Path] = None) -> int:
                 text="  Waiting automatically for your device...",
                 font=("Segoe UI", 9, "italic"),
             ).pack(side="left")
+
+            ttk.Label(
+                self.content_frame,
+                textvariable=self.usb_hint_var,
+                foreground="#b45309",
+                wraplength=660,
+                justify="left",
+                font=("Segoe UI", 9, "bold"),
+            ).pack(anchor="w", pady=(8, 0))
 
         def _build_step3(self) -> None:
             ttk.Label(
@@ -642,12 +678,71 @@ def launch_wizard(workspace_root: Optional[Path] = None) -> int:
             bar = ttk.Progressbar(self.content_frame, mode="indeterminate", length=300)
             bar.pack(anchor="w")
             bar.start(14)
-            if self.scrcpy_ready:
-                ttk.Button(
-                    self.content_frame,
-                    text="Try USB Mouse Mode (OTG)",
-                    command=self._launch_otg_mode,
-                ).pack(anchor="w", pady=(14, 0))
+            ttk.Button(
+                self.content_frame,
+                text="Broken Screen Step-by-Step Guide",
+                command=self._show_broken_screen_guide,
+            ).pack(anchor="w", pady=(14, 0))
+
+        def _show_broken_screen_guide(self) -> None:
+            messagebox.showinfo(
+                "Broken Screen Guide",
+                "1. If the phone is stuck in Fastboot/Bootloader mode or not appearing:\n"
+                "   Hold the Power button for ~12 seconds to reboot normally into Android.\n\n"
+                "2. If the screen is completely black/broken and USB Debugging is OFF:\n"
+                "   • Plug a USB-C HDMI + USB Mouse hub into the phone and a TV/monitor "
+                "(supported on Motorola Edge 50 Pro and many USB-C phones).\n"
+                "   • Unlock the phone (fingerprint or USB keyboard/mouse).\n"
+                "   • Open Settings -> Developer options and turn ON 'USB debugging' and 'Wireless debugging'.\n"
+                "   • Either enter the Wi-Fi IP:Port above to connect without unplugging the monitor, "
+                "or plug into your PC and click Allow using an OTG USB mouse.",
+            )
+
+        def _connect_wireless_adb(self) -> None:
+            if not self.adb:
+                return
+            addr = self.wifi_addr_var.get().strip()
+            code = self.wifi_code_var.get().strip()
+            if not addr:
+                messagebox.showinfo(
+                    "Wi-Fi ADB",
+                    "Enter the IP:Port shown under Developer options -> Wireless debugging on your phone.",
+                )
+                return
+
+            def worker() -> None:
+                try:
+                    if code:
+                        pair_res = self.adb.pair_wireless(addr, code)
+                        if not pair_res.ok:
+                            self._ui_call(
+                                lambda msg=pair_res.combined_output: messagebox.showwarning(
+                                    "Wireless Pairing Failed", msg
+                                )
+                            )
+                            return
+                        self._ui_call(
+                            lambda: messagebox.showinfo(
+                                "Paired!",
+                                "Wireless pairing succeeded! Now enter the main Wireless debugging IP:Port "
+                                "(without a Pair Code) and click 'Connect Wi-Fi'.",
+                            )
+                        )
+                        return
+
+                    conn_res = self.adb.connect_wireless(addr)
+                    if not conn_res.ok or "unable" in conn_res.combined_output.lower():
+                        self._ui_call(
+                            lambda msg=conn_res.combined_output: messagebox.showwarning(
+                                "Wi-Fi Connect Failed", msg
+                            )
+                        )
+                except Exception as exc:
+                    self._ui_call(
+                        lambda e=exc: messagebox.showwarning("Wi-Fi ADB Error", str(e))
+                    )
+
+            threading.Thread(target=worker, daemon=True).start()
 
         def _launch_otg_mode(self) -> None:
             try:
@@ -702,17 +797,27 @@ def launch_wizard(workspace_root: Optional[Path] = None) -> int:
             if not self.polling_active or self.poll_in_flight or self.adb is None:
                 return
             self.poll_in_flight = True
+            self.diag_counter += 1
+            run_diag = self.current_step == 2 and (self.diag_counter == 1 or self.diag_counter % 3 == 0)
 
             def worker() -> None:
                 try:
                     found = self.adb.list_devices() if self.adb else []
                 except Exception:
                     found = []
-                self._ui_call(lambda devs=found: self._handle_polled_devices(devs))
+                hint: Optional[str] = None
+                if not found and run_diag and self.adb:
+                    try:
+                        hint = self.adb.diagnose_usb_state() or ""
+                    except Exception:
+                        hint = ""
+                self._ui_call(lambda devs=found, h=hint: self._handle_polled_devices(devs, h))
 
             threading.Thread(target=worker, daemon=True).start()
 
-        def _handle_polled_devices(self, devices: List[DeviceInfo]) -> None:
+        def _handle_polled_devices(
+            self, devices: List[DeviceInfo], hint: Optional[str] = None
+        ) -> None:
             self.poll_in_flight = False
             if not self.polling_active or self._closing:
                 return
@@ -722,15 +827,20 @@ def launch_wizard(workspace_root: Optional[Path] = None) -> int:
             unauth = [d for d in devices if d.status == "unauthorized"]
 
             if ready:
+                self.usb_hint_var.set("")
                 self.selected_device = ready[0]
                 self._show_step(4)
                 return
 
             if unauth:
+                self.usb_hint_var.set("")
                 if self.current_step != 3:
                     self._show_step(3)
                 self._schedule_device_poll(2000)
                 return
+
+            if hint is not None:
+                self.usb_hint_var.set(hint)
 
             if self.current_step == 3:
                 self._show_step(2)

@@ -833,6 +833,24 @@ class TestCoreProvisioner(unittest.TestCase):
             self.assertEqual(res.skipped_protected, ["com.android.systemui"])
             self.assertTrue(res.log_path is not None and res.log_path.is_file())
 
+    def test_wireless_adb_validation_and_fastboot_diagnostic(self) -> None:
+        client = ADBClient(workspace_root=WORKSPACE_ROOT)
+        with self.assertRaises(ValueError):
+            client.connect_wireless("192.168.1.10;rm")
+        with self.assertRaises(ValueError):
+            client.pair_wireless("192.168.1.10:37000", "bad-code")
+
+        with patch.object(client, "run", return_value=CommandResult(0, "connected to 192.168.1.10:5555", "")) as run_mock:
+            res = client.connect_wireless("192.168.1.10:5555")
+            self.assertTrue(res.ok)
+            self.assertEqual(run_mock.call_args_list[-1].args[0], ["connect", "192.168.1.10:5555"])
+
+        fb_proc = MagicMock(returncode=0, stdout="ZD222MVPNX\tfastboot\n", stderr="")
+        with patch("src.adb_client.subprocess.run", return_value=fb_proc):
+            hint = client.diagnose_usb_state()
+            self.assertIsNotNone(hint)
+            self.assertIn("Fastboot", hint)
+
 
 if __name__ == "__main__":
     unittest.main()
