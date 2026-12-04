@@ -304,9 +304,8 @@ def launch_wizard(workspace_root: Optional[Path] = None) -> int:
                 icon_img = tk.PhotoImage(file=str(logo_path))
                 self.window_icon_photo = icon_img
                 self.master.iconphoto(True, icon_img)
-                self.header_logo_photo = icon_img.subsample(2, 2)
             except Exception:
-                self.header_logo_photo = None
+                self.window_icon_photo = None
 
         def _apply_theme(self) -> None:
             try:
@@ -350,33 +349,6 @@ def launch_wizard(workspace_root: Optional[Path] = None) -> int:
                 pass
 
         def _build_layout(self) -> None:
-            # Top branding bar
-            top_bar = tk.Frame(self.master, bg="#111827", padx=16, pady=10)
-            top_bar.pack(side="top", fill="x")
-
-            if self.header_logo_photo is not None:
-                tk.Label(
-                    top_bar,
-                    image=self.header_logo_photo,
-                    bg="#111827",
-                ).pack(side="left", padx=(0, 10))
-
-            tk.Label(
-                top_bar,
-                text=APP_NAME,
-                fg="#f9fafb",
-                bg="#111827",
-                font=("Segoe UI", 13, "bold"),
-            ).pack(side="left")
-
-            tk.Label(
-                top_bar,
-                text=f"  Version: {APP_VERSION}",
-                fg="#93c5fd",
-                bg="#111827",
-                font=("Segoe UI", 10, "bold"),
-            ).pack(side="left", padx=(6, 0))
-
             # Bottom copyright footer
             footer = tk.Frame(self.master, bg="#f3f4f6", padx=16, pady=6)
             footer.pack(side="bottom", fill="x")
@@ -679,20 +651,45 @@ def launch_wizard(workspace_root: Optional[Path] = None) -> int:
 
         def _launch_otg_mode(self) -> None:
             try:
-                self.mirror_session.start_otg()
-                messagebox.showinfo(
-                    "USB Mouse Mode (OTG)",
-                    "OTG window launched. If your device and OS USB drivers support AOA HID, "
-                    "click inside that window to move a mouse on your phone.\n\n"
-                    "Note: On Windows, OTG mode may require a WinUSB driver if standard ADB isn't active yet; "
-                    "otherwise a physical USB mouse + OTG adapter works on every phone.",
-                )
+                proc = self.mirror_session.start_otg()
             except Exception as exc:
                 messagebox.showwarning(
                     "OTG Mode Unavailable",
                     f"Could not start OTG mode automatically:\n{exc}\n\n"
-                    "You can plug a regular USB mouse into the phone via an OTG adapter to tap Allow.",
+                    "Plug a regular USB mouse (or USB-C HDMI + mouse hub) directly into the phone.",
                 )
+                return
+
+            def _check_otg_health() -> None:
+                time.sleep(0.8)
+                rc = proc.poll()
+                if rc is not None:
+                    err_text = ""
+                    if proc.stderr is not None:
+                        try:
+                            err_text = proc.stderr.read().decode("utf-8", errors="replace").strip()
+                        except Exception:
+                            err_text = ""
+                    short_err = err_text.splitlines()[-1] if err_text else f"Exit code {rc}"
+                    self._ui_call(
+                        lambda msg=short_err: messagebox.showwarning(
+                            "OTG Mode Could Not Open Device",
+                            f"scrcpy --otg could not open the phone directly on Windows ({msg}).\n\n"
+                            "For a completely broken/black screen:\n"
+                            "1. Plug a USB-C HDMI + USB Mouse hub into the phone & a monitor/TV "
+                            "(phones like Motorola Edge 50 Pro support USB-C video out).\n"
+                            "2. Unlock the phone with the mouse/keyboard, enable USB debugging, then reconnect to this PC.",
+                        )
+                    )
+                else:
+                    self._ui_call(
+                        lambda: messagebox.showinfo(
+                            "USB Mouse Mode (OTG) Active",
+                            "OTG control window is running! Click inside it to control your phone as a USB mouse/keyboard.",
+                        )
+                    )
+
+            threading.Thread(target=_check_otg_health, daemon=True).start()
 
         def _schedule_device_poll(self, delay_ms: int = 2000) -> None:
             if not self.polling_active or self._closing:
