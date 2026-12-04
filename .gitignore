@@ -1,0 +1,9 @@
+platform-tools/
+scrcpy/
+.android/
+.tmp/
+logs/*.json
+apks/*.apk
+__pycache__/
+*.py[cod]
+.venv/
