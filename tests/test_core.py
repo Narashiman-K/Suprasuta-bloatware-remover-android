@@ -851,6 +851,16 @@ class TestCoreProvisioner(unittest.TestCase):
             self.assertIsNotNone(hint)
             self.assertIn("Fastboot", hint)
 
+        # Windows MTP-only fallback diagnostic
+        no_fb = MagicMock(returncode=0, stdout="", stderr="")
+        mtp_ps = MagicMock(returncode=0, stdout="MTP|Redmi Note 10 Pro|USB\\VID_0A9D&PID_FF40\n", stderr="")
+        with patch("src.adb_client.platform.system", return_value="Windows"):
+            with patch("src.adb_client.subprocess.run", side_effect=[no_fb, mtp_ps]):
+                hint2 = client.diagnose_usb_state()
+                self.assertIsNotNone(hint2)
+                self.assertIn("Redmi Note 10 Pro", hint2)
+                self.assertIn("MTP", hint2)
+
 
 if __name__ == "__main__":
     unittest.main()

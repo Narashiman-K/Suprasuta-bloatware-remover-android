@@ -179,12 +179,13 @@ class ADBClient:
             try:
                 ps_cmd = (
                     "Get-PnpDevice -PresentOnly | "
-                    "Where-Object { $_.Status -eq 'Error' } | "
+                    "Where-Object { $_.Status -eq 'Error' -or $_.Class -eq 'WPD' } | "
                     "ForEach-Object { "
                     "$p = $_ | Get-PnpDeviceProperty -KeyName 'DEVPKEY_Device_CompatibleIds','DEVPKEY_Device_ProblemCode' -ErrorAction SilentlyContinue; "
                     "$c = ($p | Where-Object KeyName -eq 'DEVPKEY_Device_CompatibleIds').Data -join ','; "
                     "$code = ($p | Where-Object KeyName -eq 'DEVPKEY_Device_ProblemCode').Data; "
-                    "if ($c -match 'SubClass_42') { Write-Output ($_.FriendlyName + '|' + $c + '|' + $code) } "
+                    "if ($_.Status -eq 'Error' -and $c -match 'SubClass_42') { Write-Output ('ERR|' + $_.FriendlyName + '|' + $c + '|' + $code) } "
+                    "elseif ($_.Class -eq 'WPD' -and $c -match 'MTP') { Write-Output ('MTP|' + $_.FriendlyName + '|' + $_.InstanceId) } "
                     "}"
                 )
                 kwargs = self._subprocess_kwargs()
@@ -195,8 +196,8 @@ class ADBClient:
                 )
                 for line in (res.stdout or "").splitlines():
                     parts = line.strip().split("|")
-                    if len(parts) >= 3:
-                        name, compat, code = parts[0], parts[1], parts[2]
+                    if len(parts) >= 4 and parts[0] == "ERR":
+                        _, name, compat, code = parts[:4]
                         if "Prot_03" in compat:
                             return (
                                 f"Detected '{name}' in Fastboot/Bootloader mode (Windows driver missing, code {code}). "
@@ -205,6 +206,13 @@ class ADBClient:
                         return (
                             f"Detected '{name}' in Android USB mode without a Windows driver (code {code}). "
                             "Install the manufacturer/Google ADB USB driver and ensure the phone is unlocked."
+                        )
+                    if len(parts) >= 3 and parts[0] == "MTP":
+                        name = parts[1]
+                        return (
+                            f"Detected '{name}' in File Transfer (MTP) mode only — USB Debugging is not active on USB yet. "
+                            "On Xiaomi/MIUI: turn ON 'USB debugging' (wait for the 10s warning countdown and tap OK) "
+                            "+ 'USB debugging (Security settings)', then replug — or connect via Wi-Fi ADB above."
                         )
             except Exception:
                 pass
